@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { api, ApiError } from '../lib/api'
-import { TAGS, imageUrl, type PostCard } from '../lib/types'
+import { TAGS, imageUrl, maskLabel, type PostCard } from '../lib/types'
 import EmptyState from '../components/ui/EmptyState'
 import Spinner from '../components/ui/Spinner'
 
@@ -21,12 +21,6 @@ function formatTime(iso: string): string {
   return d.toLocaleDateString('zh-CN')
 }
 
-function maskLabel(token: string, status: string): string {
-  if (status === 'destroyed') return `${token} · 已销毁面具`
-  if (status === 'deleted') return '已注销面具'
-  return token
-}
-
 export default function Home() {
   const [sort, setSort] = useState<Sort>('latest')
   const [tag, setTag] = useState<string | null>(null)
@@ -38,75 +32,78 @@ export default function Home() {
   const [loadingMore, setLoadingMore] = useState(false)
   const [error, setError] = useState('')
   const sentinelRef = useRef<HTMLDivElement>(null)
+  const loadingMoreRef = useRef(false)
 
-  const loadLatest = useCallback(
-    async (reset: boolean) => {
-      const params = new URLSearchParams({ sort: 'latest' })
-      if (tag) params.set('tag', tag)
-      if (!reset && cursor) params.set('cursor', cursor)
-      const res = await api.get<{ posts: PostCard[]; nextCursor: string | null }>(
-        `/posts?${params.toString()}`,
-      )
+  const fetchFeed = useCallback(
+    async (targetCursor: string | null, reset: boolean) => {
+      let res: { posts: PostCard[]; nextCursor: string | null }
+      if (query) {
+        const params = new URLSearchParams({ q: query })
+        if (tag) params.set('tag', tag)
+        if (!reset && targetCursor) params.set('cursor', targetCursor)
+        res = await api.get<{ posts: PostCard[]; nextCursor: string | null }>(
+          `/search?${params.toString()}`,
+        )
+      } else if (sort === 'latest') {
+        const params = new URLSearchParams({ sort: 'latest' })
+        if (tag) params.set('tag', tag)
+        if (!reset && targetCursor) params.set('cursor', targetCursor)
+        res = await api.get<{ posts: PostCard[]; nextCursor: string | null }>(
+          `/posts?${params.toString()}`,
+        )
+      } else {
+        const params = new URLSearchParams()
+        if (tag) params.set('tag', tag)
+        res = await api.get<{ posts: PostCard[]; nextCursor: string | null }>(
+          `/posts/hot?${params.toString()}`,
+        )
+      }
       setPosts((prev) => (reset ? res.posts : [...prev, ...res.posts]))
       setCursor(res.nextCursor)
     },
-    [tag, cursor],
-  )
-
-  const loadHot = useCallback(async () => {
-    const params = new URLSearchParams()
-    if (tag) params.set('tag', tag)
-    const res = await api.get<{ posts: PostCard[]; nextCursor: string | null }>(
-      `/posts/hot?${params.toString()}`,
-    )
-    setPosts(res.posts)
-    setCursor(null)
-  }, [tag])
-
-  const loadSearch = useCallback(
-    async (reset: boolean) => {
-      const params = new URLSearchParams({ q: query })
-      if (tag) params.set('tag', tag)
-      if (!reset && cursor) params.set('cursor', cursor)
-      const res = await api.get<{ posts: PostCard[]; nextCursor: string | null }>(
-        `/search?${params.toString()}`,
-      )
-      setPosts((prev) => (reset ? res.posts : [...prev, ...res.posts]))
-      setCursor(res.nextCursor)
-    },
-    [query, tag, cursor],
+    [query, sort, tag],
   )
 
   // 排序/标签/搜索词变化时重置加载
   useEffect(() => {
+    let cancelled = false
     setLoading(true)
     setError('')
-    const fn = query ? loadSearch(true) : sort === 'latest' ? loadLatest(true) : loadHot()
-    fn
-      .catch((e: Error) => setError(e instanceof ApiError ? e.message : '加载失败'))
-      .finally(() => setLoading(false))
-  }, [query, sort, tag, loadLatest, loadHot, loadSearch])
+    fetchFeed(null, true)
+      .catch((e: Error) => {
+        if (!cancelled) setError(e instanceof ApiError ? e.message : '加载失败')
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [fetchFeed])
 
   // 列表滚动加载（最新或搜索）
   useEffect(() => {
-    if ((!query && sort !== 'latest') || !cursor || loadingMore) return
+    if (loading || (!query && sort !== 'latest') || !cursor) return
     const el = sentinelRef.current
     if (!el) return
     const obs = new IntersectionObserver(
       (entries) => {
-        if (entries[0].isIntersecting) {
+        if (entries[0].isIntersecting && !loadingMoreRef.current) {
+          loadingMoreRef.current = true
           setLoadingMore(true)
-          const fn = query ? loadSearch(false) : loadLatest(false)
-          fn
+          fetchFeed(cursor, false)
             .catch(() => {})
-            .finally(() => setLoadingMore(false))
+            .finally(() => {
+              loadingMoreRef.current = false
+              setLoadingMore(false)
+            })
         }
       },
       { rootMargin: '200px' },
     )
     obs.observe(el)
     return () => obs.disconnect()
-  }, [query, sort, cursor, loadingMore, loadLatest, loadSearch])
+  }, [loading, query, sort, cursor, fetchFeed])
 
   const selectTag = (t: string | null) => {
     setTag(t)

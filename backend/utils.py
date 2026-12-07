@@ -25,3 +25,30 @@ def seconds_since(iso_str: str | None) -> float | None:
         return None
     dt = datetime.strptime(iso_str, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=UTC)
     return (datetime.now(UTC) - dt).total_seconds()
+
+
+def parse_cursor(raw: str | None) -> tuple[str | None, int | None]:
+    """安全解析 `<created_at>:<id>` 游标；格式非法时返回 (None, None)。"""
+    if not raw or not isinstance(raw, str):
+        return None, None
+    parts = raw.rsplit(":", 1)
+    if len(parts) != 2 or not parts[0]:
+        return None, None
+    try:
+        cursor_id = int(parts[1])
+    except ValueError:
+        return None, None
+    if cursor_id <= 0:
+        return None, None
+    return parts[0], cursor_id
+
+
+def escape_like(value: str) -> str:
+    """转义 SQL LIKE 中的通配符（\\、% 与 _），配合 `ESCAPE '\\'` 使用。"""
+    return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+def mask_payload(token: str | None, status: str | None, deleted_at: str | None) -> dict:
+    """构造统一面具公开载荷：账号已注销时保留原编号并标记 status='deleted'。"""
+    resolved_status = "deleted" if deleted_at else (status or "active")
+    return {"token": token or "", "status": resolved_status}

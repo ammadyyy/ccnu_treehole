@@ -5,7 +5,7 @@ from flask import Blueprint, g, jsonify, request
 
 import auth
 import db
-from utils import seconds_since, utcnow
+from utils import mask_payload, parse_cursor, seconds_since, utcnow
 
 bp = Blueprint("comments", __name__)
 
@@ -18,12 +18,13 @@ def _error(code: str, message: str, status: int):
     return jsonify({"error": {"code": code, "message": message}}), status
 
 
-def _comment_payload(row, post_mask_id: int) -> dict:
+def _comment_payload(row, post_mask_id: int, viewer_id: int | None = None) -> dict:
     return {
         "id": row["id"],
         "body": row["body"],
-        "mask": {"token": row["mask_token"], "status": row["mask_status"]},
+        "mask": mask_payload(row["mask_token"], row["mask_status"], row["author_deleted_at"]),
         "isOp": bool(row["mask_id"] == post_mask_id),
+        "isMine": bool(viewer_id is not None and row["mask_user_id"] == viewer_id),
         "createdAt": row["created_at"],
     }
 
@@ -60,9 +61,10 @@ def create_comment(post_id: int):
             return _error("RATE_LIMITED", f"操作过于频繁，请 {wait} 秒后再试", 429)
 
         now = utcnow()
+        body_clean = body.strip()
         cur = conn.execute(
             "INSERT INTO comments(post_id, mask_id, body, created_at) VALUES (?,?,?,?)",
-            (post_id, mask_id, body, now),
+            (post_id, mask_id, body_clean, now),
         )
         comment_id = cur.lastrowid
         conn.execute("UPDATE users SET last_comment_at = ? WHERE id = ?", (now, g.user["id"]))
@@ -70,10 +72,12 @@ def create_comment(post_id: int):
             "UPDATE posts SET comment_count = comment_count + 1 WHERE id = ?", (post_id,)
         )
 
-        # 生成通知：他人回应我的帖子时通知帖子作者；自己回应自己不发
+        # 生成通知：他人回应我的帖子时通知帖子作者；面具已销毁或作者账号不可用时不再产生新通知；自己回应自己不发
         author = conn.execute(
-            "SELECT m.user_id AS author_id FROM posts p JOIN masks m ON p.mask_id = m.id "
-            "WHERE p.id = ?",
+            "SELECT m.user_id AS author_id FROM posts p "
+            "JOIN masks m ON p.mask_id = m.id "
+            "JOIN users u ON m.user_id = u.id "
+            "WHERE p.id = ? AND m.status = 'active' AND u.status = 'active'",
             (post_id,),
         ).fetchone()
         author_id = author["author_id"] if author else None
@@ -99,9 +103,10 @@ def create_comment(post_id: int):
             {
                 "comment": {
                     "id": comment_id,
-                    "body": body,
-                    "mask": {"token": mask["token"], "status": mask["status"]},
+                    "body": body_clean,
+                    "mask": mask_payload(mask["token"], mask["status"], None),
                     "isOp": bool(mask_id == post_mask_id),
+                    "isMine": True,
                     "createdAt": now,
                 }
             }
@@ -113,16 +118,9 @@ def create_comment(post_id: int):
 @bp.get("/api/posts/<int:post_id>/comments")
 def list_comments(post_id: int):
     """回应列表，按时间从早到晚游标分页。"""
-    cursor = request.args.get("cursor") or None
-    cursor_at = cursor_id = None
-    if cursor:
-        parts = cursor.split(":")
-        if len(parts) == 2:
-            cursor_at = parts[0]
-            try:
-                cursor_id = int(parts[1])
-            except ValueError:
-                cursor_at = cursor_id = None
+    cursor_at, cursor_id = parse_cursor(request.args.get("cursor"))
+    viewer = auth.current_user()
+    viewer_id = viewer["id"] if viewer else None
 
     conn = db.get_connection()
     try:
@@ -139,8 +137,11 @@ def list_comments(post_id: int):
             params += [cursor_at, cursor_at, cursor_id]
 
         sql = (
-            "SELECT c.id, c.mask_id, c.body, c.created_at, m.token AS mask_token, m.status AS mask_status "
+            "SELECT c.id, c.mask_id, c.body, c.created_at, "
+            "m.token AS mask_token, m.status AS mask_status, "
+            "m.user_id AS mask_user_id, u.deleted_at AS author_deleted_at "
             "FROM comments c JOIN masks m ON c.mask_id = m.id "
+            "JOIN users u ON m.user_id = u.id "
             "WHERE " + " AND ".join(where) + " "
             "ORDER BY c.created_at ASC, c.id ASC LIMIT ?"
         )
@@ -151,7 +152,7 @@ def list_comments(post_id: int):
         rows = rows[:PAGE_SIZE]
 
         post_mask_id = post["mask_id"]
-        comments = [_comment_payload(r, post_mask_id) for r in rows]
+        comments = [_comment_payload(r, post_mask_id, viewer_id) for r in rows]
 
         next_cursor = None
         if has_more and rows:

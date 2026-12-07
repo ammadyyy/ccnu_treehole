@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
+import { Link } from 'react-router-dom'
 import { api, ApiError } from '../lib/api'
 import { useAuth } from '../lib/auth'
 import type { Mask } from '../lib/types'
@@ -145,10 +146,21 @@ export default function Masks() {
                 {destroyed.map((m) => (
                   <li
                     key={m.id}
-                    className="rounded-lg border border-dashed border-gray-200 bg-gray-50 p-3 text-sm text-gray-400"
+                    className="flex items-center justify-between rounded-lg border border-dashed border-gray-200 bg-gray-50 p-3 text-sm text-gray-500"
                   >
-                    <span className="line-through">{m.token}</span>
-                    <span className="ml-2">已销毁面具</span>
+                    <div>
+                      <span className="line-through text-gray-400">{m.token}</span>
+                      <span className="ml-2 text-gray-400">已销毁面具</span>
+                      <div className="mt-0.5 text-xs text-gray-400">
+                        {m.postCount} 帖 · {m.commentCount} 回应
+                      </div>
+                    </div>
+                    <Link
+                      to={`/me/posts?maskId=${m.id}`}
+                      className="rounded-md border border-gray-300 bg-white px-2.5 py-1 text-xs text-gray-700 hover:bg-gray-100"
+                    >
+                      查看/删除历史帖
+                    </Link>
                   </li>
                 ))}
               </ul>

@@ -207,8 +207,10 @@ def report_detail(report_id: int):
         context = None
         if target_type == "post":
             p = conn.execute(
-                "SELECT p.id, p.title, p.body, p.tag1, p.tag2, p.created_at, m.token AS mask_token "
-                "FROM posts p JOIN masks m ON p.mask_id = m.id WHERE p.id = ?",
+                "SELECT p.id, p.title, p.body, p.tag1, p.tag2, p.created_at, p.mask_id, "
+                "m.token AS mask_token, m.status AS mask_status, u.deleted_at AS author_deleted_at "
+                "FROM posts p JOIN masks m ON p.mask_id = m.id "
+                "JOIN users u ON m.user_id = u.id WHERE p.id = ?",
                 (target_id,),
             ).fetchone()
             if p:
@@ -218,13 +220,17 @@ def report_detail(report_id: int):
                     "title": p["title"],
                     "body": p["body"],
                     "tags": [t for t in (p["tag1"], p["tag2"]) if t],
+                    "maskId": p["mask_id"],
                     "maskToken": p["mask_token"],
+                    "maskStatus": "deleted" if p["author_deleted_at"] else p["mask_status"],
                     "createdAt": p["created_at"],
                 }
         else:
             c = conn.execute(
-                "SELECT c.id, c.body, c.created_at, c.post_id, m.token AS mask_token "
-                "FROM comments c JOIN masks m ON c.mask_id = m.id WHERE c.id = ?",
+                "SELECT c.id, c.body, c.created_at, c.post_id, c.mask_id, "
+                "m.token AS mask_token, m.status AS mask_status, u.deleted_at AS author_deleted_at "
+                "FROM comments c JOIN masks m ON c.mask_id = m.id "
+                "JOIN users u ON m.user_id = u.id WHERE c.id = ?",
                 (target_id,),
             ).fetchone()
             if c:
@@ -233,7 +239,9 @@ def report_detail(report_id: int):
                     "id": c["id"],
                     "body": c["body"],
                     "postId": c["post_id"],
+                    "maskId": c["mask_id"],
                     "maskToken": c["mask_token"],
+                    "maskStatus": "deleted" if c["author_deleted_at"] else c["mask_status"],
                     "createdAt": c["created_at"],
                 }
     finally:

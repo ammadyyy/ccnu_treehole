@@ -81,6 +81,12 @@ export default function Login() {
           开发中……敬请期待
         </p>
       )}
+      <div className="mt-4 text-center text-xs text-gray-400">
+        登录即表示已知悉{' '}
+        <Link to="/privacy" className="text-gray-500 underline hover:text-gray-700">
+          隐私说明
+        </Link>
+      </div>
     </div>
   )
 }

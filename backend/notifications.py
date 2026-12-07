@@ -11,6 +11,7 @@ from flask import Blueprint, g, jsonify, request
 
 import auth
 import db
+from utils import mask_payload, parse_cursor
 
 bp = Blueprint("notifications", __name__)
 
@@ -25,7 +26,7 @@ def _notification_payload(row) -> dict:
     post_deleted = row["content_deleted"] or row["post_status"] == "deleted"
     return {
         "id": row["id"],
-        "mask": {"token": row["mask_token"], "status": row["mask_status"]},
+        "mask": mask_payload(row["mask_token"], row["mask_status"], row["author_deleted_at"]),
         "postId": row["post_id"],
         "postTitle": None if post_deleted else row["post_title"],
         "contentDeleted": bool(post_deleted),
@@ -38,16 +39,7 @@ def _notification_payload(row) -> dict:
 @bp.get("/api/notifications")
 @auth.login_required
 def list_notifications():
-    cursor = request.args.get("cursor") or None
-    cursor_at = cursor_id = None
-    if cursor:
-        parts = cursor.split(":")
-        if len(parts) == 2:
-            cursor_at = parts[0]
-            try:
-                cursor_id = int(parts[1])
-            except ValueError:
-                cursor_at = cursor_id = None
+    cursor_at, cursor_id = parse_cursor(request.args.get("cursor"))
 
     conn = db.get_connection()
     try:
@@ -65,10 +57,11 @@ def list_notifications():
         sql = (
             "SELECT n.id, n.post_id, n.mask_id, n.comment_id, n.comment_deleted, "
             "n.content_deleted, n.is_read, n.created_at, "
-            "m.token AS mask_token, m.status AS mask_status, "
+            "m.token AS mask_token, m.status AS mask_status, u.deleted_at AS author_deleted_at, "
             "p.title AS post_title, p.status AS post_status "
             "FROM notifications n "
             "LEFT JOIN masks m ON n.mask_id = m.id "
+            "LEFT JOIN users u ON m.user_id = u.id "
             "LEFT JOIN posts p ON n.post_id = p.id "
             "WHERE " + " AND ".join(where) + " "
             "ORDER BY n.created_at DESC, n.id DESC LIMIT ?"

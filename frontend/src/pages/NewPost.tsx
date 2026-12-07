@@ -1,4 +1,4 @@
-import { useRef, useState, type FormEvent } from 'react'
+import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { api, ApiError } from '../lib/api'
 import { useAuth } from '../lib/auth'
@@ -29,6 +29,16 @@ export default function NewPost() {
   const [error, setError] = useState('')
   const [loading, setLoading] = useState(false)
   const fileInputRef = useRef<HTMLInputElement>(null)
+  const imagesRef = useRef<PendingImage[]>([])
+  imagesRef.current = images
+
+  useEffect(() => {
+    return () => {
+      for (const img of imagesRef.current) {
+        URL.revokeObjectURL(img.previewUrl)
+      }
+    }
+  }, [])
 
   if (!user?.currentMask) {
     return (
@@ -69,8 +79,9 @@ export default function NewPost() {
 
   const removeImage = (idx: number) => {
     setImages((prev) => {
-      const next = prev.filter((_, i) => i !== idx)
-      return next
+      const target = prev[idx]
+      if (target) URL.revokeObjectURL(target.previewUrl)
+      return prev.filter((_, i) => i !== idx)
     })
   }
 

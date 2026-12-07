@@ -61,12 +61,11 @@ export default function AdminAdmins() {
   }
 
   const submitOp = async () => {
-    if (op === 'create') {
-      if (!email || !password) {
-        setOpError('请填写邮箱和密码')
-        return
-      }
-    } else if (reason.trim().length < 10) {
+    if (op === 'create' && (!email || !password)) {
+      setOpError('请填写邮箱和密码')
+      return
+    }
+    if (reason.trim().length < 10) {
       setOpError('请填写至少 10 字的操作理由')
       return
     }
@@ -74,7 +73,7 @@ export default function AdminAdmins() {
     setOpError('')
     try {
       if (op === 'create') {
-        await api.post('/admin/admins', { email, password, reason })
+        await api.post('/admin/admins', { email, password, reason: reason.trim() })
       } else if (op === 'disable' && target) {
         await api.post(`/admin/admins/${target.id}/disable`, { reason })
       } else if (op === 'restore' && target) {

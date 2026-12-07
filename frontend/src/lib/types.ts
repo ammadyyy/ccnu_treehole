@@ -58,6 +58,7 @@ export interface CommentItem {
   body: string
   mask: { token: string; status: string }
   isOp: boolean
+  isMine?: boolean
   createdAt: string
 }
 
@@ -68,6 +69,7 @@ export interface PostDetail {
   body: string
   tags: string[]
   mask: { token: string; status: string }
+  isMine?: boolean
   commentCount: number
   createdAt: string
   images: PostImage[]
@@ -99,4 +101,11 @@ export const TAGS: TagName[] = ['学业', '情感', '吐槽', '求助', '深夜'
 export function imageUrl(path: string | null | undefined): string {
   if (!path) return ''
   return `/${path.replace(/^\/+/, '')}`
+}
+
+/** 统一格式化面具展示文案（D-01：已注销保留原编号并附加后缀）。 */
+export function maskLabel(token: string, status: string): string {
+  if (status === 'destroyed') return token ? `${token} · 已销毁面具` : '已销毁面具'
+  if (status === 'deleted') return token ? `${token} · 已注销面具` : '已注销面具'
+  return token
 }

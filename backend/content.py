@@ -10,7 +10,7 @@ import admin
 import auth
 import config
 import db
-from utils import utcnow
+from utils import escape_like, mask_payload, parse_cursor, utcnow
 
 bp = Blueprint("content", __name__)
 
@@ -20,15 +20,6 @@ TAGS = ("学业", "情感", "吐槽", "求助", "深夜", "失物", "其他")
 
 def _err(code: str, message: str, status: int):
     return jsonify({"error": {"code": code, "message": message}}), status
-
-
-def _parse_cursor(raw: str | None):
-    if not raw:
-        return None, None
-    parts = raw.split(":")
-    if len(parts) == 2:
-        return parts[0], int(parts[1])
-    return None, None
 
 
 def _range_start(range_type: str) -> str | None:
@@ -54,17 +45,17 @@ def list_content():
     filter_type = request.args.get("filter") or "all"       # all | posts_only | with_comments
     deleted_mask = request.args.get("deletedMask") == "true"
     range_type = request.args.get("range") or "all"          # today | 7d | 30d | all
-    cursor_at, cursor_id = _parse_cursor(request.args.get("cursor"))
+    cursor_at, cursor_id = parse_cursor(request.args.get("cursor"))
 
     conn = db.get_connection()
     try:
         where = ["p.status = 'published'"]
         params: list = []
 
-        # 关键词：标题或正文子串（参数化 LIKE）
+        # 关键词：标题或正文子串（参数化 LIKE，转义通配符）
         if q:
-            where.append("(p.title LIKE ? OR p.body LIKE ?)")
-            like = f"%{q}%"
+            where.append("(p.title LIKE ? ESCAPE '\\' OR p.body LIKE ? ESCAPE '\\')")
+            like = f"%{escape_like(q)}%"
             params += [like, like]
 
         # 类型筛选
@@ -127,8 +118,7 @@ def list_content():
                     "body": r["body"],
                     "tags": [t for t in (r["tag1"], r["tag2"]) if t],
                     "mask": {
-                        "token": r["mask_token"] if not r["author_deleted_at"] else "已注销面具",
-                        "status": r["mask_status"],
+                        **mask_payload(r["mask_token"], r["mask_status"], r["author_deleted_at"]),
                         "deleted": bool(r["author_deleted_at"]),
                     },
                     "commentCount": r["comment_count"],

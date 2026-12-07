@@ -82,12 +82,18 @@ export default function AdminHome() {
         })}
       </div>
 
-      <div className="mt-6 flex gap-3">
+      <div className="mt-6 flex flex-wrap gap-3">
         <Link
           to="/admin/reports"
           className="rounded-lg border border-gray-200 bg-white px-4 py-3 text-sm text-gray-700 hover:bg-gray-50"
         >
           举报队列
+        </Link>
+        <Link
+          to="/admin/content"
+          className="rounded-lg border border-gray-200 bg-white px-4 py-3 text-sm text-gray-700 hover:bg-gray-50"
+        >
+          内容管理
         </Link>
         <Link
           to="/admin/admins"

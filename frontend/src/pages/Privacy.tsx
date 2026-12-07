@@ -42,7 +42,7 @@ export default function Privacy() {
         <h2 className="text-base font-semibold text-gray-900">注销账号</h2>
         <p>
           你可以在「账号设置」中注销账号。注销后无法登录，邮箱被释放（原邮箱可重新注册新账号），
-          历史帖子和回应保留但统一显示为「已注销面具」，通知会被删除。
+          历史帖子和回应保留，原面具编号将附加「已注销面具」后缀标识，通知会被删除。
         </p>
       </section>
 

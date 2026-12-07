@@ -1,17 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { api, ApiError } from '../lib/api'
-import type { NotificationItem, NotificationListResult } from '../lib/types'
+import { maskLabel, type NotificationItem, type NotificationListResult } from '../lib/types'
 import Button from '../components/ui/Button'
 import ConfirmDialog from '../components/ui/ConfirmDialog'
 import EmptyState from '../components/ui/EmptyState'
 import Spinner from '../components/ui/Spinner'
-
-function maskLabel(token: string, status: string): string {
-  if (status === 'destroyed') return '已销毁面具'
-  if (status === 'deleted') return '已注销面具'
-  return token
-}
 
 function formatTime(iso: string): string {
   const d = new Date(iso)
@@ -34,45 +28,47 @@ export default function Notifications() {
   const [error, setError] = useState('')
   const [confirmReadAll, setConfirmReadAll] = useState(false)
   const sentinelRef = useRef<HTMLDivElement>(null)
+  const loadingMoreRef = useRef(false)
 
-  const load = useCallback(
-    async (reset: boolean) => {
-      const params = new URLSearchParams()
-      if (!reset && cursor) params.set('cursor', cursor)
-      const res = await api.get<NotificationListResult>(`/notifications?${params.toString()}`)
-      setItems((prev) => (reset ? res.notifications : [...prev, ...res.notifications]))
-      setCursor(res.nextCursor)
-    },
-    [cursor],
-  )
+  const load = useCallback(async (targetCursor: string | null, reset: boolean) => {
+    const params = new URLSearchParams()
+    if (!reset && targetCursor) params.set('cursor', targetCursor)
+    const res = await api.get<NotificationListResult>(`/notifications?${params.toString()}`)
+    setItems((prev) => (reset ? res.notifications : [...prev, ...res.notifications]))
+    setCursor(res.nextCursor)
+  }, [])
 
   useEffect(() => {
     setLoading(true)
     setError('')
-    load(true)
+    load(null, true)
       .catch((e: Error) => setError(e instanceof ApiError ? e.message : '加载失败'))
       .finally(() => setLoading(false))
   }, [load])
 
   // 滚动加载
   useEffect(() => {
-    if (!cursor || loadingMore) return
+    if (loading || !cursor) return
     const el = sentinelRef.current
     if (!el) return
     const obs = new IntersectionObserver(
       (entries) => {
-        if (entries[0].isIntersecting) {
+        if (entries[0].isIntersecting && !loadingMoreRef.current) {
+          loadingMoreRef.current = true
           setLoadingMore(true)
-          load(false)
+          load(cursor, false)
             .catch(() => {})
-            .finally(() => setLoadingMore(false))
+            .finally(() => {
+              loadingMoreRef.current = false
+              setLoadingMore(false)
+            })
         }
       },
       { rootMargin: '200px' },
     )
     obs.observe(el)
     return () => obs.disconnect()
-  }, [cursor, loadingMore, load])
+  }, [loading, cursor, load])
 
   const markReadLocally = (id: number) => {
     setItems((prev) => prev.map((n) => (n.id === id ? { ...n, isRead: true } : n)))

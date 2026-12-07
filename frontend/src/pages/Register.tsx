@@ -94,6 +94,12 @@ export default function Register() {
           已有账号？登录
         </Link>
       </div>
+      <div className="mt-3 text-center text-xs text-gray-400">
+        注册即表示已知悉{' '}
+        <Link to="/privacy" className="text-gray-500 underline hover:text-gray-700">
+          隐私说明
+        </Link>
+      </div>
     </div>
   )
 }

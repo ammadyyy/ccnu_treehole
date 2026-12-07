@@ -17,7 +17,8 @@ import auth
 import config
 import db
 import images
-from utils import seconds_since, utcnow
+import utils
+from utils import escape_like, mask_payload, parse_cursor, seconds_since, utcnow
 
 bp = Blueprint("posts", __name__)
 
@@ -157,12 +158,14 @@ def create_post():
             return _error("RATE_LIMITED", f"操作过于频繁，请 {wait} 秒后再试", 429)
 
         now = utcnow()
+        title_clean = title.strip()
+        body_clean = body.strip()
         tag1 = tags[0]
         tag2 = tags[1] if len(tags) == 2 else None
         cur = conn.execute(
             "INSERT INTO posts(mask_id, title, tag1, tag2, body, status, comment_count, created_at) "
             "VALUES (?,?,?,?,?,'published',0,?)",
-            (mask_id, title, tag1, tag2, body, now),
+            (mask_id, title_clean, tag1, tag2, body_clean, now),
         )
         post_id = cur.lastrowid
         conn.execute("UPDATE users SET last_post_at = ? WHERE id = ?", (now, g.user["id"]))
@@ -193,8 +196,8 @@ def create_post():
             {
                 "post": {
                     "id": post_id,
-                    "title": title,
-                    "body": body,
+                    "title": title_clean,
+                    "body": body_clean,
                     "tags": tags,
                     "mask": {"id": mask["id"], "token": mask["token"]} if mask else None,
                     "imageCount": len(processed),
@@ -206,18 +209,52 @@ def create_post():
     )
 
 
+def _build_post_cards(conn, rows) -> list[dict]:
+    """将帖子查询结果批量组装为树洞墙卡片列表。"""
+    post_ids = [r["id"] for r in rows]
+    thumbs: dict = {}
+    counts: dict = {}
+    if post_ids:
+        q = ",".join("?" for _ in post_ids)
+        for r in conn.execute(
+            f"SELECT post_id, thumb_path FROM images WHERE post_id IN ({q}) AND sort_order = 0",
+            post_ids,
+        ).fetchall():
+            thumbs[r["post_id"]] = r["thumb_path"]
+        for r in conn.execute(
+            f"SELECT post_id, COUNT(*) AS c FROM images WHERE post_id IN ({q}) GROUP BY post_id",
+            post_ids,
+        ).fetchall():
+            counts[r["post_id"]] = r["c"]
+
+    cards = []
+    for r in rows:
+        body = r["body"] or ""
+        excerpt = body[:EXCERPT_LEN] + ("…" if len(body) > EXCERPT_LEN else "")
+        tags = [t for t in (r["tag1"], r["tag2"]) if t]
+        cards.append(
+            {
+                "id": r["id"],
+                "title": r["title"],
+                "excerpt": excerpt,
+                "tags": tags,
+                "mask": mask_payload(r["mask_token"], r["mask_status"], r["author_deleted_at"]),
+                "commentCount": r["comment_count"],
+                "thumbnail": thumbs.get(r["id"]),
+                "imageCount": counts.get(r["id"], 0),
+                "createdAt": r["created_at"],
+            }
+        )
+    return cards
+
+
 @bp.get("/api/posts")
 def list_posts():
     tag = request.args.get("tag") or None
     if tag is not None and tag not in TAGS:
         return _error("INVALID_TAG", "无效标签", 400)
 
-    cursor = request.args.get("cursor") or None
-    cursor_at = cursor_id = None
-    if cursor:
-        parts = cursor.split(":")
-        if len(parts) == 2:
-            cursor_at, cursor_id = parts[0], int(parts[1])
+    cursor_at, cursor_id = parse_cursor(request.args.get("cursor"))
 
     conn = db.get_connection()
     try:
@@ -232,8 +269,9 @@ def list_posts():
 
         sql = (
             "SELECT p.id, p.title, p.body, p.tag1, p.tag2, p.comment_count, p.created_at, "
-            "m.token AS mask_token, m.status AS mask_status "
+            "m.token AS mask_token, m.status AS mask_status, u.deleted_at AS author_deleted_at "
             "FROM posts p JOIN masks m ON p.mask_id = m.id "
+            "JOIN users u ON m.user_id = u.id "
             "WHERE " + " AND ".join(where) + " "
             "ORDER BY p.created_at DESC, p.id DESC LIMIT ?"
         )
@@ -242,44 +280,67 @@ def list_posts():
 
         has_more = len(rows) > PAGE_SIZE
         rows = rows[:PAGE_SIZE]
+        posts = _build_post_cards(conn, rows)
 
-        post_ids = [r["id"] for r in rows]
-        thumbs: dict = {}
-        counts: dict = {}
-        if post_ids:
-            q = ",".join("?" for _ in post_ids)
-            for r in conn.execute(
-                f"SELECT post_id, thumb_path FROM images WHERE post_id IN ({q}) AND sort_order = 0",
-                post_ids,
-            ).fetchall():
-                thumbs[r["post_id"]] = r["thumb_path"]
-            for r in conn.execute(
-                f"SELECT post_id, COUNT(*) AS c FROM images WHERE post_id IN ({q}) GROUP BY post_id",
-                post_ids,
-            ).fetchall():
-                counts[r["post_id"]] = r["c"]
+        next_cursor = None
+        if has_more and rows:
+            last = rows[-1]
+            next_cursor = f"{last['created_at']}:{last['id']}"
+    finally:
+        conn.close()
 
-        posts = []
-        for r in rows:
-            body = r["body"] or ""
-            excerpt = body[:EXCERPT_LEN] + ("…" if len(body) > EXCERPT_LEN else "")
-            tags = [t for t in (r["tag1"], r["tag2"]) if t]
-            posts.append(
-                {
-                    "id": r["id"],
-                    "title": r["title"],
-                    "excerpt": excerpt,
-                    "tags": tags,
-                    "mask": {
-                        "token": r["mask_token"],
-                        "status": r["mask_status"],
-                    },
-                    "commentCount": r["comment_count"],
-                    "thumbnail": thumbs.get(r["id"]),
-                    "imageCount": counts.get(r["id"], 0),
-                    "createdAt": r["created_at"],
-                }
-            )
+    return jsonify({"posts": posts, "nextCursor": next_cursor})
+
+
+@bp.get("/api/me/posts")
+@auth.login_required
+def list_my_posts():
+    """查询当前登录用户名下全部或指定面具发布的历史公开帖子。"""
+    mask_id_raw = request.args.get("maskId")
+    mask_id: int | None = None
+    if mask_id_raw:
+        try:
+            mask_id = int(mask_id_raw)
+        except ValueError:
+            return _error("INVALID_MASK", "面具参数无效", 400)
+        if mask_id <= 0:
+            return _error("INVALID_MASK", "面具参数无效", 400)
+
+    cursor_at, cursor_id = parse_cursor(request.args.get("cursor"))
+
+    conn = db.get_connection()
+    try:
+        if mask_id is not None:
+            owned = conn.execute(
+                "SELECT id FROM masks WHERE id = ? AND user_id = ?",
+                (mask_id, g.user["id"]),
+            ).fetchone()
+            if owned is None:
+                return _error("NOT_FOUND", "面具不存在", 404)
+
+        where = ["m.user_id = ?", "p.status = 'published'"]
+        params: list = [g.user["id"]]
+        if mask_id is not None:
+            where.append("p.mask_id = ?")
+            params.append(mask_id)
+        if cursor_at and cursor_id:
+            where.append("(p.created_at < ? OR (p.created_at = ? AND p.id < ?))")
+            params += [cursor_at, cursor_at, cursor_id]
+
+        sql = (
+            "SELECT p.id, p.title, p.body, p.tag1, p.tag2, p.comment_count, p.created_at, "
+            "m.token AS mask_token, m.status AS mask_status, u.deleted_at AS author_deleted_at "
+            "FROM posts p JOIN masks m ON p.mask_id = m.id "
+            "JOIN users u ON m.user_id = u.id "
+            "WHERE " + " AND ".join(where) + " "
+            "ORDER BY p.created_at DESC, p.id DESC LIMIT ?"
+        )
+        params.append(PAGE_SIZE + 1)
+        rows = conn.execute(sql, params).fetchall()
+
+        has_more = len(rows) > PAGE_SIZE
+        rows = rows[:PAGE_SIZE]
+        posts = _build_post_cards(conn, rows)
 
         next_cursor = None
         if has_more and rows:
@@ -295,13 +356,18 @@ def list_posts():
 def get_post(post_id: int):
     """帖子详情（T-15）：返回完整帖子 + 图片（含 sortOrder/caption）+ 回应列表。
 
-    公开接口，不暴露账号邮箱或其他面具关系。
+    公开接口，不暴露账号邮箱或其他面具关系；登录用户返回 isMine 布尔归属。
     """
+    viewer = auth.current_user()
+    viewer_id = viewer["id"] if viewer else None
+
     conn = db.get_connection()
     try:
         row = conn.execute(
-            "SELECT p.*, m.token AS mask_token, m.status AS mask_status "
+            "SELECT p.*, m.token AS mask_token, m.status AS mask_status, "
+            "m.user_id AS mask_user_id, u.deleted_at AS author_deleted_at "
             "FROM posts p JOIN masks m ON p.mask_id = m.id "
+            "JOIN users u ON m.user_id = u.id "
             "WHERE p.id = ? AND p.status = 'published'",
             (post_id,),
         ).fetchone()
@@ -330,8 +396,11 @@ def get_post(post_id: int):
 
         # 回应按时间正序；仅发帖面具回应标「楼主」
         comment_rows = conn.execute(
-            "SELECT c.id, c.mask_id, c.body, c.created_at, m.token AS mask_token, m.status AS mask_status "
+            "SELECT c.id, c.mask_id, c.body, c.created_at, "
+            "m.token AS mask_token, m.status AS mask_status, "
+            "m.user_id AS mask_user_id, u.deleted_at AS author_deleted_at "
             "FROM comments c JOIN masks m ON c.mask_id = m.id "
+            "JOIN users u ON m.user_id = u.id "
             "WHERE c.post_id = ? ORDER BY c.created_at ASC, c.id ASC",
             (post_id,),
         ).fetchall()
@@ -339,8 +408,9 @@ def get_post(post_id: int):
             {
                 "id": r["id"],
                 "body": r["body"],
-                "mask": {"token": r["mask_token"], "status": r["mask_status"]},
+                "mask": mask_payload(r["mask_token"], r["mask_status"], r["author_deleted_at"]),
                 "isOp": bool(r["mask_id"] == post_mask_id),
+                "isMine": bool(viewer_id is not None and r["mask_user_id"] == viewer_id),
                 "createdAt": r["created_at"],
             }
             for r in comment_rows
@@ -355,7 +425,8 @@ def get_post(post_id: int):
                 "title": row["title"],
                 "body": row["body"],
                 "tags": [t for t in (row["tag1"], row["tag2"]) if t],
-                "mask": {"token": row["mask_token"], "status": row["mask_status"]},
+                "mask": mask_payload(row["mask_token"], row["mask_status"], row["author_deleted_at"]),
+                "isMine": bool(viewer_id is not None and row["mask_user_id"] == viewer_id),
                 "commentCount": row["comment_count"],
                 "createdAt": row["created_at"],
                 "images": images_list,
@@ -441,62 +512,31 @@ def _hot_key(tag: str | None) -> str:
 
 
 def _compute_hot(tag: str | None) -> list:
-    """计算热门前 20：最近 24h 公开回应数降序，同数按发布时间倒序。"""
+    """计算热门前 20：仅纳入近 24h 新发布或近 24h 收到新回应的帖子，按近 24h 回应数降序、发布时间倒序。"""
     since = (datetime.now(timezone.utc) - timedelta(hours=24)).strftime("%Y-%m-%dT%H:%M:%SZ")
     conn = db.get_connection()
     try:
-        where = ["p.status = 'published'"]
-        params: list = [since]
+        where = [
+            "p.status = 'published'",
+            "(p.created_at >= ? OR EXISTS (SELECT 1 FROM comments c2 WHERE c2.post_id = p.id AND c2.created_at >= ?))",
+        ]
+        params: list = [since, since, since]
         if tag:
             where.append("(p.tag1 = ? OR p.tag2 = ?)")
             params += [tag, tag]
 
         sql = (
             "SELECT p.id, p.title, p.body, p.tag1, p.tag2, p.comment_count, p.created_at, "
-            "m.token AS mask_token, m.status AS mask_status, "
+            "m.token AS mask_token, m.status AS mask_status, u.deleted_at AS author_deleted_at, "
             "(SELECT COUNT(*) FROM comments c WHERE c.post_id = p.id AND c.created_at >= ?) AS hot_count "
             "FROM posts p JOIN masks m ON p.mask_id = m.id "
+            "JOIN users u ON m.user_id = u.id "
             "WHERE " + " AND ".join(where) + " "
             "ORDER BY hot_count DESC, p.created_at DESC, p.id DESC LIMIT ?"
         )
         params.append(HOT_LIMIT)
         rows = conn.execute(sql, params).fetchall()
-
-        post_ids = [r["id"] for r in rows]
-        thumbs: dict = {}
-        counts: dict = {}
-        if post_ids:
-            q = ",".join("?" for _ in post_ids)
-            for r in conn.execute(
-                f"SELECT post_id, thumb_path FROM images WHERE post_id IN ({q}) AND sort_order = 0",
-                post_ids,
-            ).fetchall():
-                thumbs[r["post_id"]] = r["thumb_path"]
-            for r in conn.execute(
-                f"SELECT post_id, COUNT(*) AS c FROM images WHERE post_id IN ({q}) GROUP BY post_id",
-                post_ids,
-            ).fetchall():
-                counts[r["post_id"]] = r["c"]
-
-        cards = []
-        for r in rows:
-            body = r["body"] or ""
-            excerpt = body[:EXCERPT_LEN] + ("…" if len(body) > EXCERPT_LEN else "")
-            tags = [t for t in (r["tag1"], r["tag2"]) if t]
-            cards.append(
-                {
-                    "id": r["id"],
-                    "title": r["title"],
-                    "excerpt": excerpt,
-                    "tags": tags,
-                    "mask": {"token": r["mask_token"], "status": r["mask_status"]},
-                    "commentCount": r["comment_count"],
-                    "thumbnail": thumbs.get(r["id"]),
-                    "imageCount": counts.get(r["id"], 0),
-                    "createdAt": r["created_at"],
-                }
-            )
-        return cards
+        return _build_post_cards(conn, rows)
     finally:
         conn.close()
 
@@ -549,7 +589,7 @@ def hot_posts():
 # T-19 全文搜索
 # ---------------------------------------------------------------------------
 def _search_post_ids(conn, q: str) -> set:
-    """返回匹配标题/正文/回应的帖子 ID 集合。单/双字 LIKE，三字以上 FTS5 trigram。"""
+    """返回匹配标题/正文/回应的帖子 ID 集合。单/双字 LIKE（转义通配符），三字以上 FTS5 trigram。"""
     ids: set = set()
     if len(q) >= 3:
         # FTS5 trigram：双引号包裹、内部双引号转义，避免特殊字符改变查询语义
@@ -565,10 +605,16 @@ def _search_post_ids(conn, q: str) -> set:
             for r in conn.execute(f"SELECT post_id FROM comments WHERE id IN ({qm})", cids):
                 ids.add(r["post_id"])
     else:
-        like = "%" + q + "%"
-        for r in conn.execute("SELECT id FROM posts WHERE title LIKE ? OR body LIKE ?", (like, like)):
+        like = "%" + escape_like(q) + "%"
+        for r in conn.execute(
+            "SELECT id FROM posts WHERE title LIKE ? ESCAPE '\\' OR body LIKE ? ESCAPE '\\'",
+            (like, like),
+        ):
             ids.add(r["id"])
-        for r in conn.execute("SELECT post_id FROM comments WHERE body LIKE ?", (like,)):
+        for r in conn.execute(
+            "SELECT post_id FROM comments WHERE body LIKE ? ESCAPE '\\'",
+            (like,),
+        ):
             ids.add(r["post_id"])
     return ids
 
@@ -577,18 +623,13 @@ def _search_post_ids(conn, q: str) -> set:
 def search():
     q = (request.args.get("q") or "").strip()
     tag = request.args.get("tag") or None
-    cursor = request.args.get("cursor") or None
 
     if not q:
         return _error("INVALID_QUERY", "请输入至少 1 个字符", 400)
     if tag is not None and tag not in TAGS:
         return _error("INVALID_TAG", "无效标签", 400)
 
-    cursor_at = cursor_id = None
-    if cursor:
-        parts = cursor.split(":")
-        if len(parts) == 2:
-            cursor_at, cursor_id = parts[0], int(parts[1])
+    cursor_at, cursor_id = parse_cursor(request.args.get("cursor"))
 
     conn = db.get_connection()
     try:
@@ -608,8 +649,9 @@ def search():
 
         sql = (
             "SELECT p.id, p.title, p.body, p.tag1, p.tag2, p.comment_count, p.created_at, "
-            "m.token AS mask_token, m.status AS mask_status "
+            "m.token AS mask_token, m.status AS mask_status, u.deleted_at AS author_deleted_at "
             "FROM posts p JOIN masks m ON p.mask_id = m.id "
+            "JOIN users u ON m.user_id = u.id "
             "WHERE " + " AND ".join(where) + " "
             "ORDER BY p.created_at DESC, p.id DESC LIMIT ?"
         )
@@ -618,41 +660,7 @@ def search():
 
         has_more = len(rows) > PAGE_SIZE
         rows = rows[:PAGE_SIZE]
-
-        post_ids_page = [r["id"] for r in rows]
-        thumbs: dict = {}
-        counts: dict = {}
-        if post_ids_page:
-            qm = ",".join("?" for _ in post_ids_page)
-            for r in conn.execute(
-                f"SELECT post_id, thumb_path FROM images WHERE post_id IN ({qm}) AND sort_order = 0",
-                post_ids_page,
-            ).fetchall():
-                thumbs[r["post_id"]] = r["thumb_path"]
-            for r in conn.execute(
-                f"SELECT post_id, COUNT(*) AS c FROM images WHERE post_id IN ({qm}) GROUP BY post_id",
-                post_ids_page,
-            ).fetchall():
-                counts[r["post_id"]] = r["c"]
-
-        posts = []
-        for r in rows:
-            body = r["body"] or ""
-            excerpt = body[:EXCERPT_LEN] + ("…" if len(body) > EXCERPT_LEN else "")
-            tags = [t for t in (r["tag1"], r["tag2"]) if t]
-            posts.append(
-                {
-                    "id": r["id"],
-                    "title": r["title"],
-                    "excerpt": excerpt,
-                    "tags": tags,
-                    "mask": {"token": r["mask_token"], "status": r["mask_status"]},
-                    "commentCount": r["comment_count"],
-                    "thumbnail": thumbs.get(r["id"]),
-                    "imageCount": counts.get(r["id"], 0),
-                    "createdAt": r["created_at"],
-                }
-            )
+        posts = _build_post_cards(conn, rows)
 
         next_cursor = None
         if has_more and rows:

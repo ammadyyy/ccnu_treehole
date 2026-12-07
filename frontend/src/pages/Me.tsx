@@ -111,7 +111,7 @@ export default function Me() {
           我的面具
         </Link>
         <Link
-          to="/me/masks"
+          to="/me/posts"
           className="block rounded-lg border border-gray-200 bg-white px-4 py-3 text-sm text-gray-700 hover:bg-gray-50"
         >
           我的帖子

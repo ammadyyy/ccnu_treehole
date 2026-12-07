@@ -33,3 +33,7 @@ Thumbs.db
 # IDE / 编辑器
 .vscode/
 .idea/
+
+# 本地 AI Skill 工具（仅保留生成产物，不上传 skill 本体）
+.agents/
+skills-lock.json

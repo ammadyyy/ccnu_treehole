@@ -109,11 +109,14 @@ def create_admin():
     data = request.get_json(silent=True) or {}
     email = (data.get("email") or "").strip().lower()
     password = data.get("password") or ""
+    reason = (data.get("reason") or "").strip()
 
     if not auth.is_valid_email(email):
         return _err("INVALID_EMAIL", "邮箱格式不正确", 400)
     if not auth.is_valid_password(password):
         return _err("WEAK_PASSWORD", "密码至少 8 位，需同时包含字母和数字", 400)
+    if len(reason) < 10:
+        return _err("REASON_REQUIRED", "请填写至少 10 字的操作理由", 400)
 
     conn = db.get_connection()
     try:
@@ -126,7 +129,7 @@ def create_admin():
         )
         admin_id = cur.lastrowid
         write_audit(conn, g.user["id"], "create_admin", "user", admin_id,
-                    reason=data.get("reason"), detail="创建普通管理员")
+                    reason=reason, detail="创建普通管理员")
         conn.commit()
     finally:
         conn.close()
@@ -232,8 +235,12 @@ def list_audit():
             where.append("a.actor_user_id = ?")
             params.append(g.user["id"])
         elif actor_id:
+            try:
+                actor_int = int(actor_id)
+            except ValueError:
+                return _err("INVALID_PARAM", "操作人参数无效", 400)
             where.append("a.actor_user_id = ?")
-            params.append(int(actor_id))
+            params.append(actor_int)
 
         if action:
             where.append("a.action = ?")

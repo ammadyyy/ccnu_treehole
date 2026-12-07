@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import { useParams } from 'react-router-dom'
 import { api, ApiError } from '../../lib/api'
+import { maskLabel } from '../../lib/types'
 import Button from '../../components/ui/Button'
 import EmptyState from '../../components/ui/EmptyState'
 import Modal from '../../components/ui/Modal'
@@ -36,9 +37,26 @@ interface ReportContext {
   title?: string
   body?: string
   tags?: string[]
+  maskId?: number
   maskToken?: string
+  maskStatus?: string
   postId?: number
   createdAt: string
+}
+
+interface MaskIdentityResult {
+  mask: { id: number; token: string; status: string }
+  account: {
+    id: number
+    email: string | null
+    registeredAt: string
+    lastLoginAt: string | null
+    lastLoginIp: string | null
+    lastLoginUa: string | null
+    deletedAt: string | null
+    deleted: boolean
+  }
+  masks: { id: number; token: string; status: string; createdAt: string; destroyedAt: string | null }[]
 }
 
 interface ReportDetail {
@@ -71,6 +89,11 @@ export default function AdminReportDetail() {
 
   const [noteBody, setNoteBody] = useState('')
   const [noteBusy, setNoteBusy] = useState(false)
+
+  const [identityOpen, setIdentityOpen] = useState(false)
+  const [identityLoading, setIdentityLoading] = useState(false)
+  const [identityError, setIdentityError] = useState('')
+  const [identityData, setIdentityData] = useState<MaskIdentityResult | null>(null)
 
   const load = useCallback(async () => {
     setLoading(true)
@@ -143,6 +166,23 @@ export default function AdminReportDetail() {
     }
   }
 
+  const onViewIdentity = async () => {
+    const maskId = detail?.context?.maskId
+    if (!maskId) return
+    setIdentityOpen(true)
+    setIdentityLoading(true)
+    setIdentityError('')
+    setIdentityData(null)
+    try {
+      const res = await api.get<MaskIdentityResult>(`/admin/masks/${maskId}/identity`)
+      setIdentityData(res)
+    } catch (e) {
+      setIdentityError(e instanceof ApiError ? e.message : '查询账号映射失败')
+    } finally {
+      setIdentityLoading(false)
+    }
+  }
+
   if (loading) {
     return (
       <div className="flex justify-center py-16">
@@ -178,9 +218,24 @@ export default function AdminReportDetail() {
           <p className="preserve-text mt-1 text-sm text-gray-700">
             {detail.context.body}
           </p>
-          <div className="mt-2 text-xs text-gray-400">
-            {detail.context.maskToken && <span>{detail.context.maskToken} · </span>}
-            <span>{formatTime(detail.context.createdAt)}</span>
+          <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-xs text-gray-400">
+            <div>
+              {detail.context.maskToken && (
+                <span>
+                  {maskLabel(detail.context.maskToken, detail.context.maskStatus ?? 'active')} ·{' '}
+                </span>
+              )}
+              <span>{formatTime(detail.context.createdAt)}</span>
+            </div>
+            {detail.context.maskId && (
+              <button
+                type="button"
+                onClick={onViewIdentity}
+                className="text-gray-600 underline hover:text-gray-900"
+              >
+                查看账号映射
+              </button>
+            )}
           </div>
         </section>
       )}
@@ -309,6 +364,81 @@ export default function AdminReportDetail() {
               disabled={busy}
             >
               确认
+            </Button>
+          </div>
+        </div>
+      </Modal>
+
+      {/* 面具账号映射弹窗 */}
+      <Modal open={identityOpen} onClose={() => setIdentityOpen(false)}>
+        <div className="p-6">
+          <h3 className="text-base font-semibold text-gray-900">面具账号映射</h3>
+          {identityLoading ? (
+            <div className="flex justify-center py-8">
+              <Spinner size={24} />
+            </div>
+          ) : identityError ? (
+            <p className="mt-3 text-sm text-red-600">{identityError}</p>
+          ) : identityData ? (
+            <div className="mt-4 space-y-4 text-sm">
+              <div className="rounded-md bg-gray-50 p-3 space-y-1">
+                <div>
+                  <span className="text-gray-500">面具：</span>
+                  <span className="font-medium text-gray-900">
+                    {maskLabel(
+                      identityData.mask.token,
+                      identityData.account.deleted ? 'deleted' : identityData.mask.status,
+                    )}
+                  </span>
+                </div>
+                <div>
+                  <span className="text-gray-500">账号邮箱：</span>
+                  <span className="font-medium text-gray-900">
+                    {identityData.account.email ?? '（空）'}
+                  </span>
+                  {identityData.account.deleted && (
+                    <span className="ml-2 rounded bg-red-50 px-1.5 py-0.5 text-xs text-red-600">
+                      已注销（本次查看已写入审计）
+                    </span>
+                  )}
+                </div>
+                <div className="text-xs text-gray-500">
+                  注册：{formatTime(identityData.account.registeredAt)}
+                </div>
+                <div className="text-xs text-gray-500">
+                  最后登录：
+                  {identityData.account.lastLoginAt
+                    ? `${formatTime(identityData.account.lastLoginAt)} · IP ${identityData.account.lastLoginIp ?? '-'}`
+                    : '暂无记录'}
+                </div>
+                {identityData.account.lastLoginUa && (
+                  <div className="break-all text-xs text-gray-400">
+                    UA：{identityData.account.lastLoginUa}
+                  </div>
+                )}
+              </div>
+
+              <div>
+                <div className="text-xs font-medium text-gray-500">
+                  该账号名下全部面具（{identityData.masks.length}）
+                </div>
+                <ul className="mt-2 max-h-40 space-y-1 overflow-y-auto text-xs">
+                  {identityData.masks.map((m) => (
+                    <li
+                      key={m.id}
+                      className="flex items-center justify-between rounded border border-gray-100 px-2 py-1"
+                    >
+                      <span>{maskLabel(m.token, m.status)}</span>
+                      <span className="text-gray-400">{formatTime(m.createdAt)}</span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            </div>
+          ) : null}
+          <div className="mt-5 flex justify-end">
+            <Button variant="secondary" onClick={() => setIdentityOpen(false)}>
+              关闭
             </Button>
           </div>
         </div>

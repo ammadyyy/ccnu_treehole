@@ -550,10 +550,147 @@ def edge_notification():
     assert n["contentDeleted"] is True, "删帖后通知 contentDeleted 应为 true"
 
 
+# ---------- 复审新增验收：身份生命周期、热门、搜索与后台边界 ----------
+
+@case("复审-2.1/3.3 注销保留原编号+楼主标，跨面具 isMine")
+def review_deleted_mask_and_ismine():
+    author = new_client()
+    register(author, "rdel_a@test.com")
+    m1 = ensure_mask(author)
+    m1_token = author.get("/api/me").get_json()["currentMask"]["token"]
+    p = author.post("/api/posts", json={"title": "  注销测试  ", "body": "  带空格正文  ", "tags": ["其他"]}).get_json()["post"]
+    assert p["title"] == "注销测试" and p["body"] == "带空格正文", f"首尾空白应去除: {p}"
+    post_id = p["id"]
+
+    # 作者用原面具自评
+    c_op = author.post(f"/api/posts/{post_id}/comments", json={"body": "楼主自评"}).get_json()["comment"]
+    assert c_op["isOp"] is True and c_op["isMine"] is True
+
+    # 作者领第二个面具并切换、再销毁第一个面具
+    m2 = ensure_mask(author)
+    author.delete(f"/api/masks/{m1}")
+    detail = author.get(f"/api/posts/{post_id}").get_json()["post"]
+    assert detail["isMine"] is True, "销毁原面具后本人帖子 isMine 仍应为 True"
+    assert detail["comments"][0]["isMine"] is True, "切换/销毁面具后本人回应 isMine 仍应为 True"
+
+    # 他人视角 isMine 为 False
+    other = new_client()
+    register(other, "rdel_b@test.com")
+    ensure_mask(other)
+    detail_other = other.get(f"/api/posts/{post_id}").get_json()["post"]
+    assert detail_other["isMine"] is False
+    assert detail_other["comments"][0]["isMine"] is False
+
+    # 作者注销账号后，公开页面保留原编号且 status='deleted'，同时保留 isOp
+    r = author.post("/api/me/delete", json={"password": "pass1234"})
+    assert r.status_code == 200
+    after = other.get(f"/api/posts/{post_id}").get_json()["post"]
+    assert after["mask"]["token"] == m1_token, f"注销后应保留原编号，实际 {after['mask']}"
+    assert after["mask"]["status"] == "deleted", f"注销后 status 应为 deleted，实际 {after['mask']}"
+    assert after["comments"][0]["mask"]["token"] == m1_token
+    assert after["comments"][0]["mask"]["status"] == "deleted"
+    assert after["comments"][0]["isOp"] is True, "注销后原帖子下仍应保留楼主标记"
+
+
+@case("复审-2.2/2.3 销毁面具停发通知 & /api/me/posts")
+def review_destroyed_mask_notif_and_my_posts():
+    u = new_client()
+    register(u, "rmp@test.com")
+    m1 = ensure_mask(u)
+    p1 = u.post("/api/posts", json={"title": "面具1旧帖", "body": "内容1", "tags": ["吐槽"]}).get_json()["post"]["id"]
+    u.delete(f"/api/masks/{m1}")
+
+    m2 = ensure_mask(u)
+    # 避开 30 秒限速直接插 DB 一条帖子，或通过 DB 调整时间
+    conn = db.get_connection()
+    conn.execute("UPDATE users SET last_post_at = NULL WHERE email = ?", ("rmp@test.com",))
+    conn.commit()
+    conn.close()
+    p2 = u.post("/api/posts", json={"title": "面具2新帖", "body": "内容2", "tags": ["学业"]}).get_json()["post"]["id"]
+
+    # 他人回应已销毁面具发布的 p1：成功但不产生通知
+    other = new_client()
+    register(other, "rmp_other@test.com")
+    ensure_mask(other)
+    r = other.post(f"/api/posts/{p1}/comments", json={"body": "回应已销毁面具帖"})
+    assert r.status_code == 201
+    notifs = u.get("/api/notifications").get_json()["notifications"]
+    assert len(notifs) == 0, f"已销毁面具历史帖不应生成新通知，实际 {len(notifs)}"
+
+    # /api/me/posts 全量与按 maskId 过滤
+    all_mine = u.get("/api/me/posts").get_json()["posts"]
+    assert {x["id"] for x in all_mine} == {p1, p2}
+    only_m1 = u.get(f"/api/me/posts?maskId={m1}").get_json()["posts"]
+    assert [x["id"] for x in only_m1] == [p1]
+    assert u.get("/api/me/posts?maskId=abc").status_code == 400
+    assert other.get(f"/api/me/posts?maskId={m1}").status_code == 404
+
+
+@case("复审-3.1 24h热门过滤冷清旧帖、LIKE转义与畸形游标")
+def review_hot_search_and_cursor():
+    import posts as posts_mod
+
+    c = new_client()
+    register(c, "rhot@test.com")
+    m = ensure_mask(c)
+    old_id = c.post("/api/posts", json={"title": "48小时前旧帖", "body": "含百分号100%测试", "tags": ["深夜"]}).get_json()["post"]["id"]
+    conn = db.get_connection()
+    conn.execute("UPDATE posts SET created_at = '2020-01-01T00:00:00Z' WHERE id = ?", (old_id,))
+    conn.commit()
+    conn.close()
+
+    posts_mod._hot_cache.clear()
+    hot_ids = [x["id"] for x in c.get("/api/posts/hot?tag=深夜").get_json()["posts"]]
+    assert old_id not in hot_ids, "超过24h且无近24h新回应的旧帖不应进入24h热门"
+
+    # LIKE 转义：% 只匹配字面含 % 的帖
+    pct_hits = [x["id"] for x in c.get("/api/search?q=%25").get_json()["posts"]]
+    assert pct_hits == [old_id], f"搜 % 只应命中含 % 的帖子，实际 {pct_hits}"
+    under_hits = [x["id"] for x in c.get("/api/search?q=_").get_json()["posts"]]
+    assert len(under_hits) == 0, f"搜 _ 不应匹配不含下划线的帖子，实际 {under_hits}"
+
+    # 畸形游标不报 500
+    for url in (
+        "/api/posts?cursor=2026-01-01T00:00:00Z:notint",
+        "/api/posts?cursor=bad",
+        "/api/search?q=旧&cursor=2026-01-01T00:00:00Z:abc",
+        f"/api/posts/{old_id}/comments?cursor=bad:xyz",
+        "/api/notifications?cursor=bad:xyz",
+    ):
+        assert c.get(url).status_code == 200, f"畸形游标不应500: {url}"
+
+
+@case("复审-4.1 举报详情maskId、创建管理员理由校验、audit参数校验")
+def review_admin_boundaries():
+    from admin import create_super_admin
+
+    create_super_admin("super@test.com", "AdminPass123")
+    adm = new_client()
+    assert adm.post("/api/auth/login", json={"email": "super@test.com", "password": "AdminPass123"}).status_code == 200
+
+    # 创建管理员必须 ≥10 字理由
+    r = adm.post("/api/admin/admins", json={"email": "newadm@test.com", "password": "Pass1234", "reason": "太短"})
+    assert r.status_code == 400
+    r2 = adm.post("/api/admin/admins", json={"email": "newadm@test.com", "password": "Pass1234", "reason": "因值班审核需要新增普通管理员账号"})
+    assert r2.status_code == 201
+
+    # audit 非法 actor 返回 400
+    assert adm.get("/api/admin/audit?actor=notanint").status_code == 400
+
+    # 举报详情 context 包含 maskId
+    reports = adm.get("/api/admin/reports").get_json()["reports"]
+    if reports:
+        detail = adm.get(f"/api/admin/reports/{reports[0]['anchorId']}").get_json()
+        if detail["context"]:
+            assert "maskId" in detail["context"], "举报详情 context 应包含 maskId"
+
+
 CASES = [uc01_02, uc04, uc05, uc06, uc07, uc08, uc09, uc10, uc11, uc12, uc13,
          edge_rate_post, edge_rate_comment, edge_rate_mask_switch,
          edge_permission, edge_delete_image, edge_delete_comment,
-         edge_image, edge_notification]
+         edge_image, edge_notification,
+         review_deleted_mask_and_ismine, review_destroyed_mask_notif_and_my_posts,
+         review_hot_search_and_cursor, review_admin_boundaries]
 
 
 def main() -> None:

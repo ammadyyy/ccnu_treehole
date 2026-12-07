@@ -2,19 +2,13 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
 import { api, ApiError } from '../lib/api'
 import { useAuth } from '../lib/auth'
-import { imageUrl, type CommentItem, type PostDetail as PostDetailType } from '../lib/types'
+import { imageUrl, maskLabel, type CommentItem, type PostDetail as PostDetailType } from '../lib/types'
 import Button from '../components/ui/Button'
 import ConfirmDialog from '../components/ui/ConfirmDialog'
 import EmptyState from '../components/ui/EmptyState'
 import Modal from '../components/ui/Modal'
 import Spinner from '../components/ui/Spinner'
 import ReportDialog from '../components/ReportDialog'
-
-function maskLabel(token: string, status: string): string {
-  if (status === 'destroyed') return `${token} · 已销毁面具`
-  if (status === 'deleted') return '已注销面具'
-  return token
-}
 
 function formatTime(iso: string): string {
   const d = new Date(iso)
@@ -49,12 +43,15 @@ export default function PostDetail() {
   const [commentsLoadingMore, setCommentsLoadingMore] = useState(false)
   const [newComment, setNewComment] = useState('')
   const [submitting, setSubmitting] = useState(false)
+  const [pendingNewCount, setPendingNewCount] = useState(0)
+  const [loadingNew, setLoadingNew] = useState(false)
   const [confirmDeleteComment, setConfirmDeleteComment] = useState<CommentItem | null>(null)
-  const [isAuthor, setIsAuthor] = useState(false)
   const [confirmDeletePost, setConfirmDeletePost] = useState(false)
   const [reportTarget, setReportTarget] = useState<{ type: 'post' | 'comment'; id: number } | null>(null)
   const commentSentinelRef = useRef<HTMLDivElement>(null)
   const commentListRef = useRef<HTMLUListElement>(null)
+  const loadingMoreRef = useRef(false)
+  const knownCountRef = useRef(0)
 
   const loadPost = useCallback(async () => {
     setLoading(true)
@@ -62,13 +59,8 @@ export default function PostDetail() {
     try {
       const res = await api.get<{ post: PostDetailType }>(`/posts/${id}`)
       setPost(res.post)
-      // 判断作者：当前账号是否拥有该帖的面具（用面具列表对比 token）
-      try {
-        const m = await api.get<{ masks: { token: string }[] }>('/masks')
-        setIsAuthor(m.masks.some((x) => x.token === res.post.mask.token))
-      } catch {
-        setIsAuthor(false)
-      }
+      knownCountRef.current = res.post.commentCount
+      setPendingNewCount(0)
     } catch (e) {
       setError(e instanceof ApiError ? e.message : '加载失败')
     } finally {
@@ -77,42 +69,65 @@ export default function PostDetail() {
   }, [id])
 
   const loadComments = useCallback(
-    async (reset: boolean) => {
+    async (targetCursor: string | null, reset: boolean) => {
       const params = new URLSearchParams()
-      if (!reset && commentCursor) params.set('cursor', commentCursor)
+      if (!reset && targetCursor) params.set('cursor', targetCursor)
       const res = await api.get<{ comments: CommentItem[]; nextCursor: string | null }>(
         `/posts/${id}/comments?${params.toString()}`,
       )
       setComments((prev) => (reset ? res.comments : [...prev, ...res.comments]))
       setCommentCursor(res.nextCursor)
     },
-    [id, commentCursor],
+    [id],
   )
 
   useEffect(() => {
     void loadPost()
-    void loadComments(true).catch(() => {})
+    void loadComments(null, true).catch(() => {})
   }, [loadPost, loadComments])
 
-  // 回应滚动加载
+  // 每 30 秒检查新回应，不打断当前阅读位置
+  const hasPost = Boolean(post)
   useEffect(() => {
-    if (!commentCursor) return
+    if (!hasPost) return
+    const timer = setInterval(async () => {
+      if (document.visibilityState !== 'visible' || submitting) return
+      try {
+        const res = await api.get<{ post: PostDetailType }>(`/posts/${id}`)
+        const diff = res.post.commentCount - knownCountRef.current
+        if (diff > 0) {
+          setPendingNewCount(diff)
+        }
+      } catch {
+        // 轮询失败静默忽略，不打断阅读
+      }
+    }, 30000)
+    return () => clearInterval(timer)
+  }, [id, hasPost, submitting])
+
+  // 回应滚动加载（loading 结束后 sentinel 才挂载，需将 loading 纳入依赖）
+  useEffect(() => {
+    if (loading || !commentCursor) return
     const el = commentSentinelRef.current
     if (!el) return
     const obs = new IntersectionObserver(
       (entries) => {
-        if (entries[0].isIntersecting && !commentsLoadingMore) {
+        if (entries[0].isIntersecting && !loadingMoreRef.current) {
+          loadingMoreRef.current = true
           setCommentsLoadingMore(true)
-          loadComments(false)
+          loadComments(commentCursor, false)
             .catch(() => {})
-            .finally(() => setCommentsLoadingMore(false))
+            .finally(() => {
+              loadingMoreRef.current = false
+              setCommentsLoadingMore(false)
+            })
         }
       },
       { rootMargin: '200px' },
     )
     obs.observe(el)
     return () => obs.disconnect()
-  }, [commentCursor, commentsLoadingMore, loadComments])
+  }, [loading, commentCursor, loadComments])
 
   // 相册键盘切换
   useEffect(() => {
@@ -125,16 +140,59 @@ export default function PostDetail() {
     return () => window.removeEventListener('keydown', onKey)
   }, [post])
 
+  const onLoadNewComments = async () => {
+    setLoadingNew(true)
+    try {
+      const latest = await api.get<{ post: PostDetailType }>(`/posts/${id}`)
+      knownCountRef.current = latest.post.commentCount
+      setPost((prev) => (prev ? { ...prev, commentCount: latest.post.commentCount } : prev))
+      setPendingNewCount(0)
+
+      if (!commentCursor) {
+        const last = comments[comments.length - 1]
+        const tailCursor = last ? `${last.createdAt}:${last.id}` : null
+        await loadComments(tailCursor, !last)
+      } else {
+        await loadComments(commentCursor, false)
+      }
+    } catch (e) {
+      setError(e instanceof ApiError ? e.message : '加载新回应失败')
+    } finally {
+      setLoadingNew(false)
+    }
+  }
+
   const onSubmitComment = async () => {
     if (!newComment.trim()) return
     setSubmitting(true)
     setError('')
     try {
-      await api.post(`/posts/${id}/comments`, { body: newComment.trim() })
+      const res = await api.post<{ comment: CommentItem }>(`/posts/${id}/comments`, {
+        body: newComment.trim(),
+      })
       setNewComment('')
-      // 重新加载回应（从最早开始，简单起见重置）
-      await loadComments(true)
-      // 定位到列表末尾
+      knownCountRef.current += 1
+      setPost((prev) => (prev ? { ...prev, commentCount: prev.commentCount + 1 } : prev))
+      setPendingNewCount(0)
+
+      if (!commentCursor) {
+        setComments((prev) => [...prev, res.comment])
+      } else {
+        // 若仍有未翻完的分页，重置并补拉至末尾以确保定位到最新回应
+        let cur: string | null = commentCursor
+        const appended: CommentItem[] = []
+        while (cur) {
+          const page: { comments: CommentItem[]; nextCursor: string | null } = await api.get<{
+            comments: CommentItem[]
+            nextCursor: string | null
+          }>(`/posts/${id}/comments?cursor=${encodeURIComponent(cur)}`)
+          appended.push(...page.comments)
+          cur = page.nextCursor
+        }
+        setComments((prev) => [...prev, ...appended])
+        setCommentCursor(null)
+      }
+
       requestAnimationFrame(() => {
         commentListRef.current?.scrollIntoView({ block: 'end' })
       })
@@ -151,6 +209,10 @@ export default function PostDetail() {
       await api.del(`/comments/${confirmDeleteComment.id}`)
       setConfirmDeleteComment(null)
       setComments((prev) => prev.filter((c) => c.id !== confirmDeleteComment.id))
+      knownCountRef.current = Math.max(0, knownCountRef.current - 1)
+      setPost((prev) =>
+        prev ? { ...prev, commentCount: Math.max(0, prev.commentCount - 1) } : prev,
+      )
     } catch (e) {
       setError(e instanceof ApiError ? e.message : '删除失败')
     }
@@ -180,8 +242,8 @@ export default function PostDetail() {
 
   const images = post.images
   const canComment = !!user?.currentMask
-  const isMyComment = (c: CommentItem) =>
-    user?.currentMask && c.mask.token === user.currentMask.token
+  const isAuthor = Boolean(post.isMine)
+  const isMyComment = (c: CommentItem) => Boolean(c.isMine)
 
   return (
     <div>
@@ -328,6 +390,19 @@ export default function PostDetail() {
         {commentCursor && (
           <div ref={commentSentinelRef} className="flex justify-center py-3">
             {commentsLoadingMore ? <Spinner /> : null}
+          </div>
+        )}
+
+        {pendingNewCount > 0 && (
+          <div className="mt-3 flex justify-center">
+            <button
+              type="button"
+              onClick={onLoadNewComments}
+              disabled={loadingNew}
+              className="rounded-full border border-gray-300 bg-white px-4 py-1.5 text-xs font-medium text-gray-700 shadow-sm hover:bg-gray-50 disabled:opacity-50"
+            >
+              {loadingNew ? '正在加载新回应…' : `有 ${pendingNewCount} 条新回应，点击查看`}
+            </button>
           </div>
         )}
 
