@@ -177,7 +177,8 @@ python scripts/restore.py data/backups/echohole-xxx.tar.gz --force   # 恢复
 
 ## 需求文档
 
-- [软件需求规格说明书 v0.5](docs/软件需求规格说明书-v0.5.md)：功能需求 FR-01~FR-15、非功能需求、数据模型、页面与接口清单、用例、追溯矩阵
+- [软件需求规格说明书 v0.6](docs/软件需求规格说明书-v0.6.md)：与当前 `v0.6.0` 代码对齐的完整需求规格（FR-01~FR-16、UC-01~UC-14、17 页与全部接口/数据模型/追溯矩阵）
+- [软件需求规格说明书 v0.5](docs/软件需求规格说明书-v0.5.md)：历史基线版本（FR-01~FR-15）
 - [开发任务卡片](docs/开发任务卡片.md)：34 个任务的拆分、验收标准与前置依赖
 - [需求与设计复审报告](docs/requirements-review.md)：Grill Me 需求复审确认决议与缺陷整改清单
 - [OpenSpec 规范](openspec/specs/)：已归档的增量变更与当前系统能力规格
