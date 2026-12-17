@@ -17,6 +17,7 @@ import db
 import identity
 import masks
 import notifications
+import password_reset
 import posts
 import reports
 
@@ -31,6 +32,7 @@ def create_app() -> Flask:
     app.config["SESSION_COOKIE_SECURE"] = config.Config.COOKIE_SECURE
 
     app.register_blueprint(auth.bp)
+    app.register_blueprint(password_reset.bp)
     app.register_blueprint(account.bp)
     app.register_blueprint(admin.bp)
     app.register_blueprint(comments.bp)

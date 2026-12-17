@@ -20,6 +20,7 @@ uploads/
 *.db-journal
 *.db-wal
 *.db-shm
+*.eml
 
 # 环境变量
 .env

@@ -36,7 +36,12 @@ def change_password():
             return _err("BAD_PASSWORD", "当前密码错误", 400)
 
         new_hash = generate_password_hash(new_pw, method="pbkdf2:sha256")
-        conn.execute("UPDATE users SET password_hash = ? WHERE id = ?", (new_hash, g.user["id"]))
+        updated = conn.execute(
+            "UPDATE users SET password_hash = ? WHERE id = ? AND password_hash = ? AND status = 'active'",
+            (new_hash, g.user["id"], user["password_hash"]),
+        )
+        if not updated.rowcount:
+            return _err("UNAUTHORIZED", "账号状态已变化，请重新登录", 401)
 
         # 保留当前会话，注销该账号在其他设备/浏览器的会话
         token = auth._session_token()
@@ -67,10 +72,13 @@ def delete_account():
 
         now = utcnow()
         # 释放邮箱：email 置空，原值写入 deleted_email 供管理员查看
-        conn.execute(
-            "UPDATE users SET email = NULL, deleted_email = ?, status = 'disabled', deleted_at = ? WHERE id = ?",
-            (user["email"], now, g.user["id"]),
+        updated = conn.execute(
+            "UPDATE users SET email = NULL, deleted_email = ?, status = 'disabled', deleted_at = ? "
+            "WHERE id = ? AND password_hash = ? AND status = 'active'",
+            (user["email"], now, g.user["id"], user["password_hash"]),
         )
+        if not updated.rowcount:
+            return _err("UNAUTHORIZED", "账号状态已变化，请重新登录", 401)
         # 删除该账号全部通知
         conn.execute("DELETE FROM notifications WHERE user_id = ?", (g.user["id"],))
         # 删除该账号全部会话（含当前会话）

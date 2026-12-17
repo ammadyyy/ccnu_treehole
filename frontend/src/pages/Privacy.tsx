@@ -6,7 +6,7 @@ export default function Privacy() {
       <section>
         <h2 className="text-base font-semibold text-gray-900">匿名机制</h2>
         <p>
-          回声洞采用「账号 + 面具」双层身份。你注册时使用的邮箱仅用于登录，不会对其他用户公开。
+          回声洞采用「账号 + 面具」双层身份。注册邮箱用于登录和找回密码，不会对其他用户公开。
           发帖、回应都以随机面具「匿名者·xxxx」身份展示，其他用户无法通过公开页面判断两个面具是否属于同一个账号。
         </p>
       </section>
@@ -16,6 +16,7 @@ export default function Privacy() {
         <ul className="mt-2 list-disc pl-5 space-y-1">
           <li>注册邮箱（仅本人与管理员可见）</li>
           <li>密码哈希（不保存明文）</li>
+          <li>找回密码时保存验证码摘要、发码时间和验证失败次数。验证码 10 分钟内有效。</li>
           <li>面具、帖子、回应、图片及其说明</li>
           <li>登录、发帖、回应、举报时的 IP 地址与 User-Agent</li>
         </ul>

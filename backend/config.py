@@ -39,6 +39,13 @@ class Config:
     PORT = int(os.getenv("PORT", "8000"))
     SECRET_KEY = os.getenv("SECRET_KEY", "dev-secret-change-me")
 
+    SMTP_HOST = os.getenv("SMTP_HOST", "").strip()
+    SMTP_SECURITY = os.getenv("SMTP_SECURITY", "ssl").strip().lower()
+    SMTP_PORT = int(os.getenv("SMTP_PORT", "465" if SMTP_SECURITY == "ssl" else "587"))
+    SMTP_USERNAME = os.getenv("SMTP_USERNAME", "").strip()
+    SMTP_PASSWORD = os.getenv("SMTP_PASSWORD", "")
+    SMTP_FROM = os.getenv("SMTP_FROM", "").strip() or SMTP_USERNAME
+
     DATA_DIR = _resolve_path(os.getenv("DATA_DIR", "data"))
     DATABASE_PATH = _resolve_path(os.getenv("DATABASE_PATH", str(DATA_DIR / "echohole.db")))
     UPLOAD_DIR = _resolve_path(os.getenv("UPLOAD_DIR", str(DATA_DIR / "uploads")))

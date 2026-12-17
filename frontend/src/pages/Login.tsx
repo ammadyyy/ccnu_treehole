@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from 'react'
-import { Link, useNavigate } from 'react-router-dom'
+import { Link, useLocation, useNavigate } from 'react-router-dom'
 import { useAuth } from '../lib/auth'
 import { ApiError } from '../lib/api'
 import Button from '../components/ui/Button'
@@ -7,11 +7,11 @@ import Button from '../components/ui/Button'
 export default function Login() {
   const { login } = useAuth()
   const navigate = useNavigate()
-  const [email, setEmail] = useState('')
+  const { state } = useLocation()
+  const [email, setEmail] = useState<string>(state?.email ?? '')
   const [password, setPassword] = useState('')
   const [error, setError] = useState('')
   const [loading, setLoading] = useState(false)
-  const [forgot, setForgot] = useState(false)
 
   const onSubmit = async (e: FormEvent) => {
     e.preventDefault()
@@ -68,19 +68,14 @@ export default function Login() {
         <Link to="/register" className="text-gray-600 hover:text-gray-900">
           还没有账号？注册
         </Link>
-        <button
-          type="button"
-          onClick={() => setForgot(true)}
+        <Link
+          to="/forgot-password"
+          state={{ email }}
           className="text-gray-500 hover:text-gray-700"
         >
           忘记密码？
-        </button>
+        </Link>
       </div>
-      {forgot && (
-        <p className="mt-3 rounded-md bg-gray-100 px-3 py-2 text-sm text-gray-600">
-          开发中……敬请期待
-        </p>
-      )}
       <div className="mt-4 text-center text-xs text-gray-400">
         登录即表示已知悉{' '}
         <Link to="/privacy" className="text-gray-500 underline hover:text-gray-700">

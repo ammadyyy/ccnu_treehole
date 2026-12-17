@@ -2,9 +2,8 @@ import { useState, type FormEvent } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { api, ApiError } from '../lib/api'
 import { useAuth } from '../lib/auth'
+import { PASSWORD_RE } from '../lib/password'
 import Button from '../components/ui/Button'
-
-const PASSWORD_RE = /^(?=.*[A-Za-z])(?=.*\d).{8,}$/
 
 export default function Settings() {
   const navigate = useNavigate()
