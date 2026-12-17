@@ -48,7 +48,15 @@ DATABASE_PATH=/srv/echohole/data/echohole.db
 UPLOAD_DIR=/srv/echohole/data/uploads
 COOKIE_SECURE=false
 SECRET_KEY=<随机长字符串>
+SMTP_HOST=smtp.example.com
+SMTP_SECURITY=ssl
+SMTP_PORT=465
+SMTP_USERNAME=sender@example.com
+SMTP_PASSWORD=<发信服务授权码>
+SMTP_FROM=sender@example.com
 ```
+
+请将示例邮箱与服务器换成发信服务提供的值。如果服务要求 STARTTLS，使用 `SMTP_SECURITY=starttls` 和 `SMTP_PORT=587`。部署时限制 `.env` 的读取权限。生产模式缺少发信配置时，申请找回密码会返回 `503`，不会在服务器上生成模拟邮件。
 
 生成随机密钥：
 
@@ -72,6 +80,8 @@ npm run build
 cd /srv/echohole/app/backend
 /srv/echohole/venv/bin/python -c "import db; print(db.migrate())"
 ```
+
+已有实例升级也需要执行上面的命令。先备份数据库、构建前端，再用运行服务的账号在后端目录执行迁移，确认已应用 `004_password_resets.sql`，最后重启 `echohole` 服务。迁移可以重复执行。
 
 创建超级管理员（按实际实现调整，示例）：
 
@@ -100,6 +110,8 @@ journalctl -u echohole -f
 curl -s http://127.0.0.1:8000/api/health
 # 期望：{"status":"ok","service":"echohole"}
 ```
+
+使用可收信的普通测试账号，从登录页进入「忘记密码？」。确认能收到 6 位验证码、重置后可用新密码登录，并且原有会话已失效。发信为异步操作，若配置后仍收不到邮件，可查看服务日志中的「密码重置邮件投递失败」记录，并核对发件地址、授权码、加密方式和端口。
 
 在校园网另一台设备访问 `http://<服务器IP>:8000/`，应能看到树洞墙页面。
 

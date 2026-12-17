@@ -19,6 +19,7 @@
 
 ### 账号与身份
 - 邮箱 + 密码注册/登录/登出（Werkzeug PBKDF2，httpOnly + SameSite=Lax Cookie 会话，不使用 JWT）
+- 普通用户忘记密码时，可用注册邮箱接收一次性验证码。重置后所有设备均须重新登录。
 - 每个账号最多 5 个可用面具，面具名全局唯一且**永久不复用**
 - 登录后选择「当前面具」，期间统一使用，可在个人中心/面具页随时切换
 - 面具销毁后历史内容保留并标记「已销毁面具」，历史帖不再产生新通知；账号注销后保留原编号并附加「已注销面具」后缀（保留「楼主」标记）
@@ -54,6 +55,8 @@ ccnu_treehole/
 │   ├── db.py                 # 连接与编号化迁移
 │   ├── utils.py              # UTC 时间等通用工具
 │   ├── auth.py               # 注册/登录/登出/会话/当前面具
+│   ├── password_reset.py     # 申请验证码、校验并重置密码
+│   ├── reset_mail.py         # SMTP 投递与本地模拟邮箱
 │   ├── masks.py              # 面具领取/销毁/切换
 │   ├── posts.py              # 发帖/列表/热门/详情/搜索/删除
 │   ├── comments.py           # 匿名回应
@@ -66,18 +69,18 @@ ccnu_treehole/
 │   ├── identity.py           # 面具映射查看
 │   ├── seed.py               # 演示种子数据
 │   ├── requirements.txt
-│   └── migrations/           # 001_init / 002_rate_limits / 003_login_meta
+│   └── migrations/           # 001–004，含找回密码记录与失效规则
 ├── frontend/                 # Vite + React
 │   └── src/
 │       ├── router.tsx        # createBrowserRouter + ScrollRestoration
 │       ├── lib/              # api 封装 / auth 上下文 / 类型
 │       ├── components/       # Navbar / ReportDialog / ui 组件
-│       └── pages/            # 17 个页面（含 MyPosts 及 admin/ 6 个后台页）
+│       └── pages/            # 18 个页面（含找回密码及 admin/ 6 个后台页）
 ├── scripts/                  # backup.py / restore.py + 说明
 ├── deploy/                   # systemd unit + LXC 部署说明
 ├── docs/                     # 需求规格说明书 + 开发任务卡片 + 复审报告
 ├── openspec/                 # OpenSpec 规范与归档变更记录
-├── tests/acceptance.py       # 全量验收测试（23 个用例）
+├── tests/                    # 原型验收与找回密码测试
 ├── data/                     # 运行时数据（数据库、图片），git 忽略
 ├── .env.example
 └── README.md
@@ -145,16 +148,31 @@ cd ../backend && python app.py   # Flask 同时提供 API 与前端静态文件
 | `DATABASE_PATH` | SQLite 文件路径 |
 | `UPLOAD_DIR` | 图片目录 |
 | `COOKIE_SECURE` | 接入 HTTPS 后置 `true` |
-| `SECRET_KEY` | 会话签名密钥，生产必须改为随机值 |
+| `SECRET_KEY` | 应用密钥，用于生成验证码摘要，生产必须改为随机长字符串 |
+| `SMTP_HOST` | 发信服务器地址，生产环境找回密码必填 |
+| `SMTP_SECURITY` / `SMTP_PORT` | `ssl`（默认端口 465）或 `starttls`（默认端口 587） |
+| `SMTP_USERNAME` / `SMTP_PASSWORD` | SMTP 登录名和授权码，使用免认证中继时两者均留空 |
+| `SMTP_FROM` | 发件邮箱，默认使用 `SMTP_USERNAME` |
+
+### 忘记密码
+
+1. 在登录页点击「忘记密码？」，填写普通用户的注册邮箱，点击「发送验证码」。
+2. 打开收到的邮件。默认 `demo` 或 `dev` 模式下，若未设置 `SMTP_HOST`，请直接打开后端主机上的 `data/mailbox/reset-<用户ID>.eml`（目录随 `DATA_DIR` 变化）。每个账号仅保留最近一封模拟邮件，勿将此目录对外开放。
+3. 输入 6 位数字验证码和两次新密码，点击「重置密码」，返回登录页用新密码登录。
+
+验证码有效期 10 分钟，60 秒后可以重发。新验证码会替换旧码，连续输错 5 次需重新申请。申请接口统一返回受理结果，未注册、已注销、停用和管理员账号不会收到邮件。普通管理员仍由超级管理员重置密码。
+
+生产环境需要配置加密 SMTP。缺少发信配置时，申请接口返回 `503`。已有部署还需执行数据库迁移 `004` 并重新构建前端，详见[部署说明](deploy/README.md)。
 
 ## 测试
 
 ```bash
 # 在仓库根目录执行
 python tests/acceptance.py
+python tests/test_password_reset.py
 ```
 
-覆盖 UC-01~UC-13 主流程 + 8 个边界用例 + 4 个复审回归用例，当前 **23/23 通过**。使用临时数据库与上传目录，不影响真实数据。
+原有验收套件包含 23 个用例。UC-15 找回密码另有 11 个测试，覆盖邮件投递、验证码过期与重发、并发重置、旧会话失效和账号隔离。测试使用临时数据库和模拟邮件，不向外发信。
 
 前端构建校验：
 
@@ -177,7 +195,7 @@ python scripts/restore.py data/backups/echohole-xxx.tar.gz --force   # 恢复
 
 ## 需求文档
 
-- [软件需求规格说明书 v0.6](docs/软件需求规格说明书-v0.6.md)：与当前 `v0.6.0` 代码对齐的完整需求规格（FR-01~FR-16、UC-01~UC-14、17 页与全部接口/数据模型/追溯矩阵）
+- [软件需求规格说明书 v0.6](docs/软件需求规格说明书-v0.6.md) 包含找回密码增补、FR-01~FR-16、UC-01~UC-15、18 个页面及接口、数据模型和追溯矩阵。
 - [软件需求规格说明书 v0.5](docs/软件需求规格说明书-v0.5.md)：历史基线版本（FR-01~FR-15）
 - [开发任务卡片](docs/开发任务卡片.md)：34 个任务的拆分、验收标准与前置依赖
 - [需求与设计复审报告](docs/requirements-review.md)：Grill Me 需求复审确认决议与缺陷整改清单
@@ -186,5 +204,5 @@ python scripts/restore.py data/backups/echohole-xxx.tar.gz --force   # 恢复
 ## 已知限制
 
 - 演示阶段仅监听校园网 `IP:端口`，未配置域名与 HTTPS（接入方式见部署文档）。
-- 忘记密码与修改邮箱为保留入口，点击显示「开发中，敬请期待」（`POST /api/auth/change-email` 返回 501）。
+- 修改邮箱保留「开发中，敬请期待」提示（`POST /api/auth/change-email` 返回 501）。
 - 敏感词待审、账号封禁不在本期范围（表结构预留）。

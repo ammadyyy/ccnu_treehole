@@ -3,6 +3,7 @@ import App from './App'
 import Home from './pages/Home'
 import PostDetail from './pages/PostDetail'
 import Login from './pages/Login'
+import ForgotPassword from './pages/ForgotPassword'
 import Register from './pages/Register'
 import NewPost from './pages/NewPost'
 import Masks from './pages/Masks'
@@ -26,6 +27,7 @@ export const router = createBrowserRouter([
       { path: '/', element: <Home /> },
       { path: '/post/:id', element: <PostDetail /> },
       { path: '/login', element: <Login /> },
+      { path: '/forgot-password', element: <ForgotPassword /> },
       { path: '/register', element: <Register /> },
       { path: '/new', element: <NewPost /> },
       { path: '/me', element: <Me /> },

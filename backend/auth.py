@@ -45,20 +45,15 @@ def is_valid_email(email: str) -> bool:
     return bool(EMAIL_RE.match(email))
 
 
-def create_session(user_id: int) -> str:
-    """创建服务端会话，返回原始 token（仅此一次，随后只存哈希）。"""
+def _create_session(conn, user_id: int) -> str:
+    """在注册或登录的写事务中插入会话，避免改密清空会话后再签发旧会话。"""
     token = secrets.token_urlsafe(32)
-    conn = db.get_connection()
-    try:
-        now = utcnow()
-        conn.execute(
-            "INSERT INTO sessions(user_id, token_hash, current_mask_id, expires_at, created_at) "
-            "VALUES (?,?,?,?,?)",
-            (user_id, _hash_token(token), None, _expiry(now), now),
-        )
-        conn.commit()
-    finally:
-        conn.close()
+    now = utcnow()
+    conn.execute(
+        "INSERT INTO sessions(user_id, token_hash, current_mask_id, expires_at, created_at) "
+        "VALUES (?,?,?,?,?)",
+        (user_id, _hash_token(token), None, _expiry(now), now),
+    )
     return token
 
 
@@ -178,13 +173,13 @@ def register():
             "INSERT INTO users(email, password_hash, role, status, created_at) VALUES (?,?,?,?,?)",
             (email, pw_hash, "user", "active", now),
         )
-        conn.commit()
         user_id = cur.lastrowid
+        token = _create_session(conn, user_id)
+        conn.commit()
     finally:
         conn.close()
 
     # 注册成功即建立登录态
-    token = create_session(user_id)
     resp = jsonify({"ok": True, "user": {"id": user_id, "email": email, "role": "user"}})
     return _set_session_cookie(resp, token), 201
 
@@ -209,15 +204,19 @@ def login():
     # 记录最后登录元信息（供管理员查看面具映射）
     conn = db.get_connection()
     try:
-        conn.execute(
-            "UPDATE users SET last_login_at = ?, last_login_ip = ?, last_login_ua = ? WHERE id = ?",
-            (utcnow(), request.remote_addr, request.headers.get("User-Agent", ""), user["id"]),
+        updated = conn.execute(
+            "UPDATE users SET last_login_at = ?, last_login_ip = ?, last_login_ua = ? "
+            "WHERE id = ? AND status = 'active' AND password_hash = ?",
+            (utcnow(), request.remote_addr, request.headers.get("User-Agent", ""),
+             user["id"], user["password_hash"]),
         )
+        if not updated.rowcount:
+            return _error("BAD_CREDENTIALS", "邮箱或密码错误", 401)
+        token = _create_session(conn, user["id"])
         conn.commit()
     finally:
         conn.close()
 
-    token = create_session(user["id"])
     resp = jsonify({"ok": True, "user": _user_payload(user)})
     return _set_session_cookie(resp, token)
 
